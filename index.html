@@ -22,10 +22,14 @@ function openTagExercise(id){calMode='exercise';activeTag='';calQuery=state.exer
 function switchCal(m){calMode=m;activeTag='';calQuery='';calSelected='';chartMetric=0;render()}
 
 
-let state,historySafe=true;
-try{const raw=localStorage.getItem(KEY);state=raw?JSON.parse(raw):clone(initial);validateBackup(state);if(!raw)localStorage.setItem(KEY,JSON.stringify(state))}catch(e){state=clone(initial);historySafe=false;}
+let state,historySafe=true,bootNeedsRecovery=false;
+const RECOVERY_DB='workout-os-recovery-v1',RECOVERY_STORE='snapshots';
+function recoveryDB(){return new Promise((resolve,reject)=>{if(!('indexedDB' in window))return reject(Error('IndexedDB unavailable'));const q=indexedDB.open(RECOVERY_DB,1);q.onupgradeneeded=()=>q.result.createObjectStore(RECOVERY_STORE);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)})}
+async function mirrorSave(raw){try{const db=await recoveryDB();await new Promise((resolve,reject)=>{const tx=db.transaction(RECOVERY_STORE,'readwrite');tx.objectStore(RECOVERY_STORE).put(raw,KEY);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});db.close()}catch{}}
+async function mirrorRead(){const db=await recoveryDB();const raw=await new Promise((resolve,reject)=>{const q=db.transaction(RECOVERY_STORE).objectStore(RECOVERY_STORE).get(KEY);q.onsuccess=()=>resolve(q.result||null);q.onerror=()=>reject(q.error)});db.close();return raw}
+try{const raw=localStorage.getItem(KEY);bootNeedsRecovery=!raw;state=raw?JSON.parse(raw):clone(initial);validateBackup(state);if(!raw)localStorage.setItem(KEY,JSON.stringify(state))}catch(e){state=clone(initial);historySafe=false;bootNeedsRecovery=true;}
 let tab='home',date=dayKey(),month=new Date(),mode=state.records[date]?.mode||recommended(date),edit=false,opened=new Set(),stretchOpen=false,draft=null;const names={A:'전신 A',B:'전신 B',C:'유산소',F:'자유 운동',R:'휴식',L:'하체',U:'상체',UL:'상하체',W:'전신',RC:'회복'};const homeModes=['A','B','C','F','R'];
-function save(){if(!historySafe){toast('기존 저장소 백업 또는 읽기 실패. 기록을 내보내세요.');return false}try{localStorage.setItem(KEY,JSON.stringify(state));queueCloud();return true}catch(e){toast('저장 실패: 백업을 내보내세요.');return false}}let toastTimer;function toast(s){$('toast').textContent=s;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),2500)}function theme(){let p=palettes[state.theme]||palettes[0];['bg','surface','accent','point','ink','border','shadow'].forEach((k,i)=>document.documentElement.style.setProperty('--'+k,[p[1],p[2],p[3],p[4],p[5],p[3],p[3]][i]));document.documentElement.style.setProperty('--free-label',['#A9B5E5','#83CFC4','#ADA0D6'][state.theme]||'#A9B5E5');document.documentElement.style.setProperty('--rest-label',['#817987','#637E77','#827991'][state.theme]||'#817987');$('themes').innerHTML=palettes.map((p,i)=>`<button class="theme" style="background:${p[1]}" aria-label="${p[0]}" aria-pressed="${state.theme===i}" onclick="state.theme=${i};save();theme()">${state.theme===i?'✓':''}</button>`).join('')}
+function save(){if(!historySafe){toast('저장소 복구가 필요합니다. 설정에서 백업 파일을 내보내세요.');return false}try{const raw=JSON.stringify(state);localStorage.setItem(KEY,raw);mirrorSave(raw);queueCloud();return true}catch(e){toast('기기 저장 실패: 저장 공간을 확인하고 백업 파일을 내보내세요.');return false}}let toastTimer;function toast(s){$('toast').textContent=s;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),2500)}function theme(){let p=palettes[state.theme]||palettes[0];['bg','surface','accent','point','ink','border','shadow'].forEach((k,i)=>document.documentElement.style.setProperty('--'+k,[p[1],p[2],p[3],p[4],p[5],p[3],p[3]][i]));document.documentElement.style.setProperty('--free-label',['#A9B5E5','#83CFC4','#ADA0D6'][state.theme]||'#A9B5E5');document.documentElement.style.setProperty('--rest-label',['#817987','#637E77','#827991'][state.theme]||'#817987');$('themes').innerHTML=palettes.map((p,i)=>`<button class="theme" style="background:${p[1]}" aria-label="${p[0]}" aria-pressed="${state.theme===i}" onclick="state.theme=${i};save();theme()">${state.theme===i?'✓':''}</button>`).join('')}
 function latest(id){let rows=Object.entries(state.records).filter(([d])=>d<date).sort((a,b)=>b[0].localeCompare(a[0]));for(let [,r] of rows){let x=Object.values(r.items||{}).find(x=>x.id===id&&x.status==='done');if(x&&x.type===(state.exercises[id]?.type||x.type))return x}return state.exercises[id]||{values:[],memo:''}}
 function makeRecord(m){return {mode:m,condition:'',start:null,end:null,reason:'',sections:clone(state.routines[m]||[]).map(s=>({...s,ids:s.ids.flatMap(id=>id==='@stretch'?state.stretch:id)})),items:{},advanced:false}}
 function record(){return state.records[date]||draft||(draft=makeRecord(mode))}function ensure(){if(!state.records[date]){state.records[date]=record();draft=null}return state.records[date]}function item(id){let r=record();if(!r.items[id]){let e=state.exercises[id],l=latest(id);r.items[id]={id,name:e.name,type:e.type,manual:e.manual,values:clone(l.values),memo:'',status:'pending',actual:[]}}return r.items[id]}
@@ -203,7 +207,15 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)queueCloud
 setInterval(()=>{if(!document.hidden&&cloud.enabled&&authorized()&&!busy)backupNow(false);cloudStatus()},60000);
 if('serviceWorker' in navigator&&location.protocol!=='file:')window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{notice='오프라인 설치 준비 실패';cloudStatus()}));
 
-render();
+(async()=>{
+ // Keep a second, on-device recovery copy in IndexedDB. It never leaves this iPhone.
+ try{
+  if(bootNeedsRecovery){const backup=await mirrorRead();if(backup){const recovered=validateBackup(JSON.parse(backup));localStorage.setItem(KEY,backup);state=recovered;historySafe=true;toast('기기 복구 사본에서 기록을 복원했어요.');}}
+  if(historySafe)await mirrorSave(localStorage.getItem(KEY)||JSON.stringify(state));
+  if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
+ }catch{ /* Keep the primary local save usable if recovery storage is unavailable. */ }
+ render();
+})();
 
 // Dismiss only a deliberate tap on the modal backdrop, not a drag from inside.
 (()=>{const d=$('modal');let start=null;const outside=e=>{const r=d.getBoundingClientRect();return e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)};d.addEventListener('pointerdown',e=>{start=e.isPrimary&&outside(e)?{id:e.pointerId,x:e.clientX,y:e.clientY}:null});d.addEventListener('pointercancel',()=>{start=null});d.addEventListener('pointerup',e=>{const a=start;start=null;if(a&&a.id===e.pointerId&&outside(e)&&Math.hypot(e.clientX-a.x,e.clientY-a.y)<10)d.close()});d.addEventListener('close',()=>{start=null})})();
